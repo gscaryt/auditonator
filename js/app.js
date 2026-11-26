@@ -198,6 +198,7 @@
     const named = items.map(it => ({ ...it, name: it.path.split('/').pop() })).filter(it => it.name && !it.name.startsWith('.') && !PKG_SKIP.test(it.path));
     const stems = new Set(named.map(it => it.name.toLowerCase()));
     return Promise.all(named.filter(({ name }) => {
+      if (/-Other_\d+_v\d+/i.test(name)) return false;
       if (/\.(md|markdown)$/i.test(name)) return /audit|-triage_/i.test(name);
       if (/\.json$/i.test(name)) return /auditonator|-findings_/i.test(name);
       if (/\.png$/i.test(name)) return PLOT_NAME.test(name);
