@@ -27,6 +27,21 @@
     supporting: 'on evidence the paper uses to back the central claim',
     peripheral: 'nothing the central claim rests on'
   };
+  const AXES_HELP = `<button class="axclose" popovertarget="axesHelp" popovertargetaction="hide" title="Close">✕</button><h4>Colour — what the finding says about the data record</h4><p class="muted">Judged on its own evidence, not on size, confidence or position.</p><ul>
+<li class="c-black"><b><i class="lt"></i>Black</b> — the data cannot be what the paper says: values shared between groups stated as separate, a block or column found again elsewhere, replicates that are formulas of one another, traces with matching noise. Never for a <i>Conditional</i> finding.</li>
+<li class="c-red"><b><i class="lt"></i>Red</b> — the record is impossible or unsupported and the files show no innocent source: a mean or SD the replicates cannot give, a p-value no reading of its statistic gives, counts that cannot add up, a claim with no data behind it, results from another analysis than the one described.</li>
+<li class="c-yellow"><b><i class="lt"></i>Yellow</b> — the reporting is wrong but the record looks sound: a derived value that does not follow, a number that differs between text, table and figure while the source data support one, an n that disagrees with the data, a Methods statement the figures contradict, an odd digit pattern in one column, a single repeat a slip explains, a Red-type problem with an innocent source (stated rounding, a legend), formatting that loses information.</li>
+<li class="c-green"><b><i class="lt"></i>Green</b> — presentation only: typo, label, misreference, last digit, formatting where the intended entry is still readable.</li>
+</ul><p class="muted">Between two colours, the higher only with a sentence that justifies it. A problem recurring across findings may raise their colours, never lower them.</p>
+<h4>Position — how close it sits to the central claim</h4><p class="muted">The central claim is quoted from the title and abstract, with the figures, tables and headline numbers it rests on: its main evidence.</p><ul>
+<li><b>●●● Central</b> — touches a figure, table or number of the main evidence, and the authors' answer could change what that evidence shows.</li>
+<li><b>●●○ Supporting</b> — touches the main evidence, but no answer could change what it shows (a typo in a key legend, a control value wrong either way); or touches a validation, control, statistic or method the paper uses to back the main evidence.</li>
+<li><b>●○○ Peripheral</b> — touches nothing the central claim rests on.</li>
+</ul>
+<h4>Demonstrated or Conditional — how firm the finding is</h4><ul>
+<li><b>Demonstrated</b> — the contradiction follows from two passages in the files, or from arithmetic on their values, with no interpretation.</li>
+<li><b><i>Conditional</i></b> — a contradiction only under a reading the files leave open (whether two values refer to the same condition, which statistic or criterion a count used). The audit does not assert it; the query asks the authors which applies. Red at most, never Black, and it neither raises nor is raised by a recurring problem.</li>
+</ul>`;
   const cdesc = c => (model && model.twoAxis ? CDESC2 : CDESC)[c];
   const posTag = (f, name) => f.pos ? `<span class="pos" title="${PNAME[f.pos]}: ${PDESC[f.pos]}">${PDOTS[f.pos]}${name ? ' ' + PNAME[f.pos] : ''}</span>` : '';
   const KEY = 'auditonator:last';
@@ -52,15 +67,18 @@
 
   const plain = s => s.replace(/<[^>]+>/g, '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/(^|[^*\w])\*(?!\s)(.+?)\*(?!\w)/g, '$1$2').replace(/`([^`]+)`/g, '$1');
   const fstate = id => st.findings[id] || (st.findings[id] = {});
-  const status = id => (st.findings[id] || {}).s || null;
+  // 'escalate' is a withdrawn status; a finding saved with it reads as open
+  const status = id => { const v = (st.findings[id] || {}).s || null; return v === 'escalate' ? null : v; };
   const fname = f => f.pseudo ? f.tag : `#${f.id}`;
   const labelsOf = id => (st.findings[id] || {}).labels || [];
   const lcol = name => { const d = st.labels.find(l => l.name === name); return LCOL[d ? d.c % LCOL.length : 0]; };
   const custom = id => (st.custom || []).find(u => u.id === id);
   // the review statuses; only confirmed findings send their queries
-  const STATUS = { confirmed: 'Confirmed', dismissed: 'Dismissed', unsure: 'Unsure', escalate: 'Escalate' };
-  // why a finding is dismissed or left unsure: [key, label, explanation]; the key is saved
+  const STATUS = { confirmed: 'Confirmed', dismissed: 'Dismissed', unsure: 'Unsure' };
+  // how a finding was confirmed, or why it is dismissed or left unsure: [key, label, explanation]; the key is saved
   const REASONS = {
+    confirmed: [['aifound', 'AI found', 'The problem was not known before; the audit found it.'],
+      ['known', 'Previously known', 'The problem was already known, from another check or reviewer.']],
     dismissed: [['incorrect', 'Incorrect', 'The finding is factually or analytically wrong.'],
       ['unsupported', 'Unsupported', 'Finding is not convincingly supported by the presented evidence.'],
       ['duplicate', 'Duplicate / overlaps', 'Already covered by another finding.'],
@@ -70,6 +88,8 @@
       ['evidence', 'Insufficient evidence or files', 'The source material needed to make a decision is not available.'],
       ['other', 'Other', 'Different reason applies. Please use Notes to explain.']]
   };
+  // the menu's act and heading for each status
+  const RACT = { confirmed: ['confirm', 'Confirm: how found?'], dismissed: ['dismiss', 'Dismiss: why?'], unsure: ['unsure', 'Unsure: why?'] };
   const reasonOf = id => { const v = st.findings[id] || {}, r = (REASONS[v.s] || []).find(x => x[0] === v.reason); return r ? r[1] : ''; };
   // the user's notes on the audit as a whole: [question, answers]
   const GENERAL = {
@@ -174,17 +194,109 @@
     };
   }
 
-  function restore(s) {
-    if (!s || s.app !== 'auditonator') return toast('Not an Auditonator save file');
-    src = { audit: s.audit.text || '', auditName: s.audit.name || '', critical: s.critical.text || '', criticalName: s.critical.name || '', data: s.data ? s.data.json : null, dataName: s.data ? s.data.name : '' };
+  // the run tag of an audit or findings data file name: v1-r1-20261126
+  const runOf = (...names) => { const m = names.join(' ').match(/_(v\d+-r\d+-\d{8})\./); return m ? m[1] : ''; };
+  // any choice, note, label, added finding or general answer in a state
+  const hasWork = s => !!s && (Object.values(s.findings || {}).some(v => v.s || v.note || v.colour || v.pos || (v.labels || []).length) || (s.custom || []).length
+    || Object.values(s.general || {}).some(v => (v || '').trim && (v || '').trim()));
+
+  // a saved work file, opened before or after its package, or on top of someone else's work on the same run
+  function restore(s, fname) {
+    if (!s || s.app !== 'auditonator' || !s.state) return toast('Not an Auditonator save file');
+    const inMsid = s.msid || s.state.msid || '', inRun = runOf((s.audit || {}).name || '', (s.data || {}).name || '');
+    const open = model && model.map.size ? model.msid : '', openRun = runOf(src.auditName, src.dataName);
+    const label = fname || `${inMsid} work`;
+    if (open && inMsid && open !== inMsid) {
+      if (!confirm(`${label} is for ${inMsid}, but ${open} is open.\n\nClose ${open} and open ${inMsid}?`)) return;
+      return replaceAll(s);
+    }
+    if (open && inRun && openRun && inRun !== openRun) {
+      if (!confirm(`${label} is from run ${inRun}, but the open audit is run ${openRun}; finding numbers may not match.\n\nClose this run and open ${inRun}?`)) return;
+      return replaceAll(s);
+    }
+    if (!open) return replaceAll(s, true);
+    // same manuscript and run: keep the open files
+    if (hasWork(st)) {
+      if (!confirm(`Work on ${open} is already open.\n\nCombine ${label} with it? Notes from both are kept, the loaded ones under a dated heading.`)) return;
+      const n = conflicts(st, s.state);
+      const theirs = n > 0 && confirm(`${n} choice${n === 1 ? ' differs' : 's differ'} (status, reason, colour, position, query text or general answers).\n\nOK: use the choices in ${label}.\nCancel: keep the choices already open.`);
+      mergeState(st, s.state, `${label}, saved ${s.savedAt ? new Date(s.savedAt).toLocaleString() : 'at an unknown time'}`, theirs);
+    } else st = s.state;
+    fillSrc(s);
+    build(); changed(); render();
+    toast(`Loaded ${label} into ${open}`);
+  }
+
+  function fillSrc(s) {
+    if (!src.audit && s.audit && s.audit.text) { src.audit = s.audit.text; src.auditName = s.audit.name || ''; }
+    if (!src.critical && s.critical && s.critical.text) { src.critical = s.critical.text; src.criticalName = s.critical.name || ''; }
+    if (!src.data && s.data) { src.data = s.data.json; src.dataName = s.data.name || ''; }
+  }
+
+  // closes what is open (keeping files of the same manuscript) and opens the saved work
+  function replaceAll(s, keepFiles) {
+    const msid = s.msid || s.state.msid || '';
+    src = { audit: '', auditName: '', critical: '', criticalName: '', data: null, dataName: '' };
+    fillSrc(s);
     st = s.state;
-    pdfs.forEach(freeDoc);
-    pdfs = []; fileHandle = null; dropPlots();
-    const want = (s.pdfs || []).map(p => p.name);
+    if (!keepFiles) {
+      pdfs = pdfs.filter(p => (msid && p.name.includes(msid)) || (freeDoc(p), false));
+      pdfIdx = 0; dropPlots();
+    }
+    fileHandle = null;
+    const want = (s.pdfs || []).map(p => p.name).filter(n => !pdfs.some(p => p.name === n));
     ui.sel = s.ui && s.ui.sel;
     build(); render();
     dirty = false;
     toast(want.length ? `Restored ${model.msid}. Load again: ${want.join(', ')}` : `Restored ${model.msid}`);
+  }
+
+  // how many choices two states hold differently, where both made one
+  function conflicts(a, b) {
+    let n = 0;
+    const diff = (x, y) => x != null && x !== '' && y != null && y !== '' && x !== y;
+    for (const [id, v] of Object.entries(b.findings || {})) {
+      const c = a.findings[id] || {};
+      if (diff(c.s, v.s) || (c.s === v.s && diff(c.reason, v.reason))) n++;
+      if (diff(c.colour, v.colour)) n++;
+      if (diff(c.pos, v.pos)) n++;
+    }
+    for (const q of b.queries || []) { const c = a.queries.find(x => x.id === q.id); if (c && (c.text !== q.text || c.include !== q.include)) n++; }
+    for (const k of Object.keys(GENERAL)) if (diff((a.general || {})[k], (b.general || {})[k])) n++;
+    return n;
+  }
+
+  // b into a: notes appended under a heading, labels and added findings joined, choices taken from b only where a has none or theirs is set
+  function mergeState(a, b, heading, theirs) {
+    const note = (x, y) => { x = (x || '').trim(); y = (y || '').trim(); return !y || x.includes(y) ? x : x ? `${x}\n\n— ${heading} —\n${y}` : y; };
+    a.labels = a.labels || []; a.custom = a.custom || [];
+    (b.labels || []).forEach(d => { if (!a.labels.some(l => l.name === d.name)) a.labels.push(d); });
+    // added findings: the same number with other content gets a new number
+    const ren = {};
+    let top = Math.max(0, ...a.custom.map(u => +u.id.slice(1) || 0));
+    (b.custom || []).forEach(u => {
+      const c = a.custom.find(x => x.id === u.id);
+      if (c && c.title === u.title && c.body === u.body) return;
+      const id = c ? 'U' + ++top : u.id;
+      if (c) ren[u.id] = id; else top = Math.max(top, +u.id.slice(1) || 0);
+      a.custom.push({ ...u, id });
+    });
+    const idOf = id => ren[id] || id;
+    for (const [id0, v] of Object.entries(b.findings || {})) {
+      const c = a.findings[idOf(id0)] || (a.findings[idOf(id0)] = {});
+      if (v.s && (!c.s || theirs)) { c.s = v.s; if (v.reason) c.reason = v.reason; else delete c.reason; }
+      ['colour', 'pos'].forEach(k => { if (v[k] && (!c[k] || theirs)) c[k] = v[k]; });
+      if ((v.labels || []).length) c.labels = [...new Set([...(c.labels || []), ...v.labels])];
+      const n = note(c.note, v.note); if (n) c.note = n;
+    }
+    (b.queries || []).forEach(q0 => {
+      const q = { ...q0, finding: idOf(q0.finding) }, i = a.queries.findIndex(x => x.id === q.id);
+      if (i < 0) a.queries.push(q); else if (theirs) a.queries[i] = q;
+    });
+    const g = a.general || (a.general = {}), h = b.general || {};
+    Object.keys(GENERAL).forEach(k => { if (h[k] && (!g[k] || theirs)) g[k] = h[k]; });
+    ['id', 'ticket'].forEach(k => { if ((h[k] || '').trim() && (!(g[k] || '').trim() || theirs)) g[k] = h[k]; });
+    const gn = note(g.note, h.note); if (gn) g.note = gn;
   }
 
   // ---------- loading ----------
@@ -241,7 +353,7 @@
         }
       }
     };
-    try { for (const d of dirs) await walk(d); } catch (e) { return toast('Could not read the dropped folder. Use Load folder instead'); }
+    try { for (const d of dirs) await walk(d); } catch (e) { return toast('Could not read the dropped folder. Load the .zip instead'); }
     loadFiles(loose, pkg);
   }
 
@@ -267,8 +379,7 @@
       let j;
       try { j = JSON.parse(await f.text()); } catch (e) { toast(`Could not read ${f.name}`); continue; }
       if (j && Array.isArray(j.findings) && Array.isArray(j.queries) && j.app !== 'auditonator') { data = { name: f.name, json: j }; continue; }
-      if (dirty && !confirm(`Discard unsaved changes on ${model.msid}?`)) return;
-      restore(j);
+      restore(j, f.name);
     }
     const added = docFiles.map(addDoc);
     if (added.length) pdfIdx = pdfs.indexOf(added.find(p => isText(p) && p.role === 'main') || added.find(isText) || added[0]);
@@ -293,7 +404,7 @@
   function setData(d) {
     if (!d.json.findings.length) { toast(`No findings in ${d.name}`); return true; }
     src.data = d.json; src.dataName = d.name;
-    if (st && st.msid === d.json.msid && (src.audit || st.queries.length)) return true;
+    if (st && st.msid === d.json.msid && (src.audit || st.queries.length) && (!runOf(src.auditName) || runOf(src.auditName) === runOf(d.name))) return true;
     const progress = st && (Object.values(st.findings).some(v => v.s || v.note || v.colour || (v.labels || []).length) || (st.custom || []).length || generalGiven());
     if (progress && !confirm(`Replace the current work on ${model.msid} with ${d.json.msid || d.name}?`)) { src.data = null; src.dataName = ''; return false; }
     st = freshState(Parse.fromData(d.json).A);
@@ -304,6 +415,8 @@
     const A = Parse.parseAudit(m.text);
     if (!A.findings.length) { toast(`No findings found in ${m.name}`); return true; }
     if (st && src.audit === m.text) return true;
+    // the audit of the run whose saved work is open: keep the work
+    if (st && st.msid && st.msid === A.msid && (!runOf(src.auditName, src.dataName) || runOf(src.auditName, src.dataName) === runOf(m.name))) { src.audit = m.text; src.auditName = m.name; return true; }
     // the audit file of the run whose findings data already hold the work
     if (st && src.data && st.msid === A.msid && m.name.includes(`-Audit_${src.data.tag}.`)) { src.audit = m.text; src.auditName = m.name; return true; }
     const progress = st && (Object.values(st.findings).some(v => v.s || v.note || v.colour || (v.labels || []).length) || (st.custom || []).length || generalGiven());
@@ -407,7 +520,7 @@
 
   function exportXlsx() {
     const items = exportItems();
-    const notes = model.order.filter(f => (((st.findings[f.id] || {}).note || '').trim() || reranked(f) || labelsOf(f.id).length || ['unsure', 'escalate', 'dismissed'].includes(status(f.id))));
+    const notes = model.order.filter(f => (((st.findings[f.id] || {}).note || '').trim() || reranked(f) || labelsOf(f.id).length || ['unsure', 'dismissed'].includes(status(f.id))));
     const added = model.order.filter(f => f.custom);
     if (!items.length && !notes.length && !added.length && !generalGiven()) return toast('Nothing to export: confirm findings or add notes first');
     const g = st.general || {};
@@ -447,7 +560,7 @@
   }
 
   // ---------- actions ----------
-  // Confirm and Escalate toggle and clear the reason; Dismiss and Unsure are set from the reason menu, with a reason
+  // set from the reason menu, with a reason; without one it toggles and clears the reason
   function setStatus(id, s, reason) {
     const f = fstate(id);
     f.s = reason !== undefined ? s : f.s === s ? null : s;
@@ -459,11 +572,11 @@
   // opens under the details button, or under the card's ✕ when the details are closed
   function openReason(id, kind) {
     if (!id) return;
-    const act = kind === 'dismissed' ? 'dismiss' : 'unsure';
-    const at = (ui.open && document.querySelector(`#detail [data-act="${act}"]`)) || document.querySelector(`.card[data-id="${CSS.escape(id)}"] .x`);
+    const act = RACT[kind][0];
+    const at = (ui.open && document.querySelector(`#detail [data-act="${act}"]`)) || document.querySelector(`.card[data-id="${CSS.escape(id)}"] ${kind === 'confirmed' ? '.chk' : '.x'}`);
     ui.reason = { id, kind };
     const m = $('#rmenu'), cur = (st.findings[id] || {}).s === kind ? st.findings[id].reason || '' : null;
-    m.innerHTML = `<div class="rh">${kind === 'dismissed' ? 'Dismiss' : 'Unsure'}: why?</div>`
+    m.innerHTML = `<div class="rh">${RACT[kind][1]}</div>`
       + REASONS[kind].map(([k, label, tip], i) => `<button class="ro ${cur === k ? 'on' : ''}" data-reason="${k}"><kbd>${i + 1}</kbd><span>${esc(label)}</span><i class="tip">${esc(tip)}</i></button>`).join('')
       + (cur !== null ? `<button class="ro reopen" data-reason=""><kbd>${REASONS[kind].length + 1}</kbd><span>Reopen</span><i class="tip">Clears the status and the reason.</i></button>` : '');
     m.hidden = false;
@@ -495,7 +608,7 @@
     const ids = visible().filter(f => !status(f.id)).map(f => f.id);
     if (!ids.length) return toast('No open findings to confirm');
     if (!confirm(`Confirm ${ids.length} open finding${ids.length === 1 ? '' : 's'}${filtering() ? ' shown by the current filters' : ''}?`)) return;
-    ids.forEach(id => { fstate(id).s = 'confirmed'; });
+    ids.forEach(id => { const fs = fstate(id); fs.s = 'confirmed'; fs.reason = 'aifound'; });
     st.bulk = ids;
     changed(); render();
     toast(`Confirmed ${ids.length} finding${ids.length === 1 ? '' : 's'}`);
@@ -507,7 +620,7 @@
   function undoConfirmAll() {
     const ids = bulkIds();
     delete st.bulk;
-    ids.forEach(id => { fstate(id).s = null; });
+    ids.forEach(id => { const fs = fstate(id); fs.s = null; delete fs.reason; });
     changed(); render();
     toast(ids.length ? `Reopened ${ids.length} finding${ids.length === 1 ? '' : 's'}` : 'Nothing to undo');
   }
@@ -595,6 +708,14 @@
   }
 
   // ---------- added findings ----------
+  // light or dark: follows the system until switched; the choice is kept in this browser
+  function toggleTheme() {
+    const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+    try { localStorage.setItem('auditonator-theme', document.documentElement.dataset.theme); } catch (e) {}
+  }
+  try { const t = localStorage.getItem('auditonator-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+
   function addFinding() {
     let n = 1;
     while (model.map.has('U' + n) || custom('U' + n)) n++;
@@ -759,12 +880,11 @@
     const c = model ? model.order.filter(f => status(f.id) === 'confirmed').length : 0;
     const d = model ? model.order.filter(f => status(f.id) === 'dismissed').length : 0;
     const u = model ? model.order.filter(f => status(f.id) === 'unsure').length : 0;
-    const x = model ? model.order.filter(f => status(f.id) === 'escalate').length : 0;
-    const o = n - c - d - u - x;
-    $('#progress').innerHTML = n ? `<i class="p-c" style="width:${100 * c / n}%"></i><i class="p-e" style="width:${100 * x / n}%"></i><i class="p-u" style="width:${100 * u / n}%"></i><i class="p-d" style="width:${100 * d / n}%"></i>` : '';
-    $('#progress').title = n ? `${c} confirmed · ${x} escalate · ${u} unsure · ${d} dismissed · ${o} open` : '';
+    const o = n - c - d - u;
+    $('#progress').innerHTML = n ? `<i class="p-c" style="width:${100 * c / n}%"></i><i class="p-u" style="width:${100 * u / n}%"></i><i class="p-d" style="width:${100 * d / n}%"></i>` : '';
+    $('#progress').title = n ? `${c} confirmed · ${u} unsure · ${d} dismissed · ${o} open` : '';
     const r = model ? model.order.filter(reranked).length : 0;
-    $('#stat').innerHTML = n ? `<b>${c}</b> ✓ · ${x ? `<b>${x}</b> escalate · ` : ''}${u ? `<b>${u}</b> unsure · ` : ''}<b>${d}</b> ✕ · <b>${o}</b> open${r ? ` · <b>${r}</b> re-ranked` : ''}` : '';
+    $('#stat').innerHTML = n ? `<b>${c}</b> ✓ · ${u ? `<b>${u}</b> unsure · ` : ''}<b>${d}</b> ✕ · <b>${o}</b> open${r ? ` · <b>${r}</b> re-ranked` : ''}` : '';
     const nq = model ? exportItems().length : 0;
     $('#nQ').textContent = nq;
     $('#nFind').textContent = n;
@@ -889,7 +1009,7 @@
   const basisChips = f => f.bases.map(b => `<button class="eb ${ui.basis.has(b) ? 'on' : ''}" data-basis="${esc(b)}" title="Evidence basis — filter">${esc(b)}</button>`).join('');
   const statusTag = (s, id) => {
     const r = s && reasonOf(id), text = r ? `${STATUS[s]}: ${r}` : STATUS[s];
-    return s === 'unsure' || s === 'escalate' || r ? `<span class="tag st-${s}" title="${esc(text)}">${esc(text)}</span>` : '';
+    return s === 'unsure' || r ? `<span class="tag st-${s}" title="${esc(text)}">${esc(text)}</span>` : '';
   };
 
   // the user's notes on the audit as a whole, under the central claim
@@ -907,7 +1027,7 @@
       const n = base.filter(f => f.colour === c && f.pos === p).length;
       return `<td><button class="${n ? '' : 'zero'} ${only(c, p) ? 'on' : ''}" data-cell="${c}:${p}" ${n ? '' : 'disabled'} title="${CNAME[c]}, ${PNAME[p]}">${n}</button></td>`;
     }).join('')}</tr>`).join('');
-    return `<details class="claim axes" ${ui.axesOpen ? 'open' : ''}><summary>Colour and position</summary><table><tr><th></th>${POS.map(p => `<th><button class="${ui.pos.has(p) ? 'on' : ''}" data-pos="${p}" title="${PNAME[p]}: ${PDESC[p]}"><span>${PDOTS[p]}</span> ${PNAME[p]}</button></th>`).join('')}</tr>${rows}</table></details>`;
+    return `<details class="claim axes" ${ui.axesOpen ? 'open' : ''}><summary>Colour and position</summary><button class="axhelp" popovertarget="axesHelp" title="How colour and position are assigned">?</button><div id="axesHelp" popover>${AXES_HELP}</div><table><tr><th></th>${POS.map(p => `<th><button class="${ui.pos.has(p) ? 'on' : ''}" data-pos="${p}" title="${PNAME[p]}: ${PDESC[p]}"><span>${PDOTS[p]}</span> ${PNAME[p]}</button></th>`).join('')}</tr>${rows}</table></details>`;
   }
 
   function renderCards() {
@@ -981,9 +1101,8 @@
         <span class="grow"></span>
         <span class="d-xp"></span>
         ${f.custom ? `<button data-act="${ui.edit === f.id ? 'eddone' : 'edit'}" title="Edit this added finding">${ui.edit === f.id ? 'Done' : 'Edit'}</button>` : ''}
-        <button class="act-c ${s === 'confirmed' ? 'on' : ''}" data-act="confirm" title="C">${s === 'confirmed' ? '✓ Confirmed' : 'Confirm'}</button>
+        ${reasonBtn(f, 'confirmed', 'act-c', 'Confirm', 'Confirm: AI found or previously known (C)')}
         ${reasonBtn(f, 'unsure', 'act-u', 'Unsure', 'Unsure: you cannot decide (U)')}
-        <button class="act-e ${s === 'escalate' ? 'on' : ''}" data-act="escalate" title="Escalate: to be passed on for someone else to decide (Shift+E)">Escalate</button>
         ${reasonBtn(f, 'dismissed', 'act-d', 'Dismiss', 'Dismiss (X)')}
         <span class="nav"><button data-act="prev" ${i <= 0 ? 'disabled' : ''} title="Previous (↑)">↑</button><button data-act="next" ${i < 0 || i >= v.length - 1 ? 'disabled' : ''} title="Next (↓)">↓</button></span>
         <button class="close" data-act="closedetail" title="Close (Esc)">✕</button>
@@ -1012,10 +1131,10 @@
     el.querySelector('.d-scroll').scrollTop = keep;
   }
 
-  // Unsure and Dismiss open the reason menu; once set, the button names the reason
+  // Confirm, Unsure and Dismiss open the reason menu; once set, the button names the reason
   function reasonBtn(f, kind, cls, label, tip) {
     const on = status(f.id) === kind, r = on && reasonOf(f.id), text = on ? (r ? `${STATUS[kind]}: ${r}` : STATUS[kind]) : label;
-    return `<button class="${cls} rbtn ${on ? 'on' : ''}" data-act="${kind === 'dismissed' ? 'dismiss' : 'unsure'}" title="${on ? `${esc(text)} — change the reason or reopen` : tip}"><span>${esc(text)}</span> ▾</button>`;
+    return `<button class="${cls} rbtn ${on ? 'on' : ''}" data-act="${RACT[kind][0]}" title="${on ? `${esc(text)} — change the reason or reopen` : tip}"><span>${esc(text)}</span> ▾</button>`;
   }
 
   const detailEnts = f =>f.ents.map(k => `<button class="ent ${ui.ents.has(k) ? 'on' : ''} ${k.startsWith('x:') ? 'sec' : ''}" data-ent="${k}" title="Filter: ${esc(entLabel(k))}">${esc(k.startsWith('src:') ? 'SD · ' + Facets.label(k.slice(4)) : Facets.label(k))}</button>`).join('');
@@ -1510,8 +1629,6 @@
   // ---------- events ----------
   const fileInput = $('#fileInput');
   fileInput.addEventListener('change', () => { loadFiles(fileInput.files); fileInput.value = ''; });
-  const dirInput = $('#dirInput');
-  dirInput.addEventListener('change', () => { loadFiles([], [...dirInput.files].map(f => ({ path: f.webkitRelativePath, get: () => f }))); dirInput.value = ''; });
 
   document.addEventListener('click', e => {
     const was = ui.reason;
@@ -1527,12 +1644,12 @@
     const qEl = t.closest('.q');
     const q = qEl && st.queries.find(x => x.id === qEl.dataset.q);
     if (act === 'load') return fileInput.click();
-    if (act === 'loadfolder') return dirInput.click();
     if (act === 'loadpdf') { const all = fileInput.accept; fileInput.accept = VIEW_ACCEPT; fileInput.click(); fileInput.accept = all; return; }
-    if (act === 'resume') { try { restore(JSON.parse(localStorage.getItem(KEY))); } catch (err) { toast('Autosave unreadable'); } return; }
+    if (act === 'resume') { try { restore(JSON.parse(localStorage.getItem(KEY)), 'the autosave'); } catch (err) { toast('Autosave unreadable'); } return; }
     if (act === 'save') return save(e.shiftKey);
     if (act === 'copy') return copyQueries();
     if (act === 'xlsx') return exportXlsx();
+    if (act === 'theme') return toggleTheme();
     if (act === 'pdf') { ui.pdf = !ui.pdf; renderHeader(); return renderPdf(); }
     if (act === 'closepdf') { ui.pdf = false; renderHeader(); return renderPdf(); }
     if (!model) return;
@@ -1600,12 +1717,13 @@
       return;
     }
     if (t.dataset.goto) return openDetail(t.dataset.goto);
-    if (act === 'dismiss' || act === 'unsure') {
+    if (act === 'dismiss' || act === 'unsure' || act === 'confirm') {
       e.stopPropagation();
-      const id = card ? card.dataset.id : ui.sel, kind = act === 'dismiss' ? 'dismissed' : 'unsure';
+      const id = card ? card.dataset.id : ui.sel, kind = act === 'dismiss' ? 'dismissed' : act === 'unsure' ? 'unsure' : 'confirmed';
+      // the card's tick unticks a confirmed finding at once; otherwise the menu asks how it was found
+      if (act === 'confirm' && t.type === 'checkbox') { t.checked = status(id) === 'confirmed'; if (t.checked) return setStatus(id, null, null); }
       return was && was.id === id && was.kind === kind ? null : openReason(id, kind);
     }
-    if (act === 'confirm' || act === 'escalate') { e.stopPropagation(); return setStatus(card ? card.dataset.id : ui.sel, act === 'confirm' ? 'confirmed' : act); }
     if (act === 'sevreset') return revertRank(ui.sel);
     if (act === 'prev') return step(-1);
     if (act === 'next') return step(1);
@@ -1699,11 +1817,10 @@
     if (k === 'escape') { if (ui.pop) closePop(); else if (ui.open) closeDetail(); return; }
     if ((k === 'enter' || k === ' ') && e.target.closest('button, a, summary')) return;
     if (k === 'enter' || k === 'o') { e.preventDefault(); if (ui.open) closeDetail(); else if (ui.sel) openDetail(ui.sel); return; }
-    if (k === 'e' && e.shiftKey) { if (ui.sel) setStatus(ui.sel, 'escalate'); return; }
     if (k === 'e' || k === 't') { e.preventDefault(); if (ui.tab !== 'findings') document.querySelector('[data-tab="findings"]').click(); return openPop(k === 'e' ? 'entity' : 'type'); }
     if (k === 'arrowdown' || k === 'j') { e.preventDefault(); step(1); }
     else if (k === 'arrowup' || k === 'k') { e.preventDefault(); step(-1); }
-    else if (k === 'c' || k === ' ') { e.preventDefault(); if (ui.sel) setStatus(ui.sel, 'confirmed'); }
+    else if (k === 'c' || k === ' ') { e.preventDefault(); if (ui.sel) openReason(ui.sel, 'confirmed'); }
     else if (k === 'x') { if (ui.sel) openReason(ui.sel, 'dismissed'); }
     else if (k === 'u') { if (ui.sel) openReason(ui.sel, 'unsure'); }
     else if (/^[0-4]$/.test(k)) { const f = ui.sel && model.map.get(ui.sel); if (f) k === '0' ? (f.custom ? null : revertRank(f.id)) : setColour(f.id, COLOURS[+k - 1]); }
