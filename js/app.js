@@ -1030,6 +1030,25 @@
     return `<details class="claim axes" ${ui.axesOpen ? 'open' : ''}><summary>Colour and position</summary><button class="axhelp" popovertarget="axesHelp" title="How colour and position are assigned">?</button><div id="axesHelp" popover>${AXES_HELP}</div><table><tr><th></th>${POS.map(p => `<th><button class="${ui.pos.has(p) ? 'on' : ''}" data-pos="${p}" title="${PNAME[p]}: ${PDESC[p]}"><span>${PDOTS[p]}</span> ${PNAME[p]}</button></th>`).join('')}</tr>${rows}</table></details>`;
   }
 
+  // a list of the header's `; `-separated items; a `; ` inside parentheses does not split
+  function splitItems(text) {
+    const out = [''];
+    let depth = 0;
+    [...text].forEach((c, i) => {
+      depth = Math.max(0, depth + (c === '(') - (c === ')'));
+      if (c === ';' && !depth && /\s/.test(text[i + 1] || ' ')) out.push(''); else out[out.length - 1] += c;
+    });
+    return out.map(s => s.trim()).filter(Boolean);
+  }
+
+  function notCheckedBlock() {
+    const A = model.A;
+    if (!A || !(A.notChecked || A.warning)) return '';
+    const warn = A.warning ? `<p><strong>Know this before relying on the audit:</strong></p><ul>${splitItems(A.warning).map(w => `<li>${inline(w)}</li>`).join('')}</ul>` : '';
+    const read = A.read ? `<p>Read: ${inline(A.read)}</p>` : '';
+    return `<details class="claim checked"><summary>Not checked${A.warning ? ' <span class="fchip warn">WARNING</span>' : ''}</summary><div class="md">${warn}${read}${A.notChecked ? MD.render(A.notChecked) : ''}</div></details>`;
+  }
+
   function renderCards() {
     renderFilters();
     const C = model.C;
@@ -1055,7 +1074,7 @@
       </article>`;
     });
     if (!v.length) html += `<div class="none">No findings match the filters.${filtering() ? ' <button class="lnk" data-act="clearfilters">Clear filters</button>' : ''}</div>`;
-    if (model.A && model.A.notChecked) html += `<details class="claim checked"><summary>Not checked</summary><div class="md">${MD.render(model.A.notChecked)}</div></details>`;
+    html += notCheckedBlock();
     if (model.A && model.A.checked) html += `<details class="claim checked"><summary>Checked but not raised</summary><div class="md">${MD.render(model.A.checked)}</div></details>`;
     $('#cards').innerHTML = html;
   }

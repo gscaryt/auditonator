@@ -92,7 +92,7 @@ const Parse = (() => {
     const out = {
       msid: (titleLine.match(/—\s*(\S+)/) || [])[1] || '',
       manuscript: (lines.find(l => /^\*\*Manuscript:?\*\*/.test(l)) || '').replace(/^\*\*Manuscript:?\*\*:?\s*/, ''),
-      findings: [], checked: '', notChecked: '', run: {}, lists: {}, queries: [], groups: {}
+      findings: [], checked: '', notChecked: '', warning: '', read: '', run: {}, lists: {}, queries: [], groups: {}
     };
     const qIdx = lines.findIndex(l => { const h = heading(l); return h && /author quer/i.test(h.text); });
     const cIdx = lines.findIndex(l => { const h = heading(l); return h && /checked but not raised/i.test(h.text); });
@@ -101,6 +101,8 @@ const Parse = (() => {
     const first = lines.findIndex(l => /^#{2,}\s/.test(l));
     const nc = lines.slice(0, first < 0 ? stop : first).find(l => /^\**Not checked\b/i.test(l));
     if (nc) out.notChecked = nc.replace(/^\**Not checked:?\**:?\s*/i, '').trim();
+    // the conductor's lines: what to know before relying on the audit, and how much of the package was read
+    lines.slice(0, first < 0 ? stop : first).forEach(l => { const h = l.match(/^\**(Warning|Read):\**\s*(.+?)\s*$/); if (h) out[h[1].toLowerCase()] = h[2]; });
     // the header lines of the run: Model, Pipeline version, Run, Compactions
     lines.slice(0, first < 0 ? stop : first).forEach(l => { const h = l.match(/^\**(Model|Pipeline version|Run|Compactions):\**\s*(.+?)\s*$/); if (h) out.run[h[1].toLowerCase().split(' ')[0]] = h[2]; });
     let sec = '', cur = null, lst = null;
@@ -304,7 +306,8 @@ const Parse = (() => {
     [['model', d.model], ['pipeline', d.pipeline], ['run', d.run], ['compactions', d.compactions]].forEach(([k, v]) => { if (v) run[k] = v; });
     const A = {
       msid: d.msid || '', manuscript: d.manuscript || '', findings, run, lists: {}, queries, groups,
-      checked: (d.checked_but_not_raised || []).map(s => `- ${s}`).join('\n'), notChecked: d.not_checked || ''
+      checked: (d.checked_but_not_raised || []).map(s => `- ${s}`).join('\n'), notChecked: d.not_checked || '',
+      warning: d.warning || '', read: d.read || ''
     };
     const byId = new Map(d.findings.map(f => [f.number, f]));
     const C = {
