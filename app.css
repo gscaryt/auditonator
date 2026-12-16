@@ -252,7 +252,7 @@ details.axes { position: relative; }
 .card.is-dismissed h3 { text-decoration: line-through; text-decoration-color: var(--muted); }
 .chk { padding: 1px 2px; cursor: pointer; }
 .chk input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-.cm { display: flex; gap: 5px; align-items: center; min-width: 0; }
+.cm { display: flex; flex-wrap: wrap; gap: 3px 5px; align-items: center; min-width: 0; }
 .fid { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--c, var(--ink)); }
 .c-black .fid, .c-black.d-bar .fid { color: var(--ink); }
 .c-yellow .fid { filter: brightness(.85); }
